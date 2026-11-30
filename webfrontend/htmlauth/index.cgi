@@ -13,7 +13,11 @@ use strict;
 use warnings;
 
 my $cgi = CGI->new;
-print $cgi->header(-charset => 'utf-8');
+# LoxBerry::Web::lbheader() sendet den HTTP-Header selbst (Web.pm head()); ein zusaetzliches
+# $cgi->header landete als Text "Content-Type: ..." vor <html>, wodurch der Browser die
+# Favicons im <head> ignorierte (Tab ohne Symbol). $htmlhead wird von head() nach den
+# LoxBerry-Standard-Favicons eingefuegt und setzt so das eigene Plugin-Symbol.
+our $htmlhead = '<link rel="icon" type="image/png" href="/system/images/icons/froniusmqtt/icon_64.png">';
 LoxBerry::Web::lbheader("Fronius-MQTT Bridge");
 print <<'HTML';
 <style>
