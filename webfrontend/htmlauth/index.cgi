@@ -16,8 +16,9 @@ my $cgi = CGI->new;
 # LoxBerry::Web::lbheader() sendet den HTTP-Header selbst (Web.pm head()); ein zusaetzliches
 # $cgi->header landete als Text "Content-Type: ..." vor <html>, wodurch der Browser die
 # Favicons im <head> ignorierte (Tab ohne Symbol). $htmlhead wird von head() nach den
-# LoxBerry-Standard-Favicons eingefuegt und setzt so das eigene Plugin-Symbol.
-our $htmlhead = '<link rel="icon" type="image/png" href="/system/images/icons/froniusmqtt/icon_64.png">';
+# LoxBerry-Standard-Favicons eingefuegt. Eine favicon.ico (wie bei MiraiBridge) setzt sich in
+# Chrome gegen LoxBerrys PNG-Favicons mit sizes="16x16/32x32" durch, ein PNG ohne sizes nicht.
+our $htmlhead = '<link rel="icon" type="image/x-icon" href="favicon.ico">';
 LoxBerry::Web::lbheader("Fronius-MQTT Bridge");
 print <<'HTML';
 <style>
