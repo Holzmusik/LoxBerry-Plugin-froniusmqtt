@@ -210,6 +210,30 @@ print <<'HTML';
         <div class="field"><label>MQTT-Client-ID</label><input type="text" id="client_id" data-role="none" placeholder="froniusmqtt"></div>
       </div>
     </div>
+    <div class="card">
+      <div class="card-title">Verschlüsselung (TLS)</div>
+      <div class="checkfield"><div class="toggle" id="mqtt_tls" onclick="toggleSwitch('mqtt_tls')"></div><label onclick="toggleSwitch('mqtt_tls')">MQTT über TLS (verschlüsselt)</label></div>
+      <div class="hint">Empfohlen, sobald der Broker einen TLS-Zugang anbietet (meist Port 8883). Gilt auch für den lokalen LoxBerry-Broker.</div>
+      <div id="tls-fields">
+        <div class="divider"></div>
+        <div class="row">
+          <div class="field" style="max-width:160px"><label>TLS-Port</label><input type="number" id="mqtt_tls_port" data-role="none" placeholder="8883"></div>
+          <div class="field"><label>Zertifikatsname (nur falls nötig)</label><input type="text" id="mqtt_tls_servername" data-role="none" placeholder="leer = Broker-Host"></div>
+        </div>
+        <label style="font-size:13px;font-weight:600">Broker- bzw. CA-Zertifikat</label>
+        <div id="ca-info" class="hint" style="margin:6px 0">...</div>
+        <div class="btn-group">
+          <input type="file" id="ca-file" data-role="none" accept=".pem,.crt,.cer,.der" style="display:none" onchange="uploadCa(this)">
+          <button class="btn btn-secondary" onclick="document.getElementById('ca-file').click()">Zertifikat hochladen</button>
+          <button class="btn btn-secondary" id="btn-ca-remove" onclick="removeCa()">Zertifikat entfernen</button>
+        </div>
+        <div class="hint">Für einen Broker mit selbst ausgestelltem Zertifikat (z.B. LoxBerrys Mosquitto) dessen Zertifikat bzw. CA-Datei hochladen. Ohne Upload gelten die öffentlichen Zertifizierungsstellen. Zertifikate werden immer geprüft. Ist das Zertifikat auf eine IP oder einen Namen ausgestellt, der nicht dem Broker-Host entspricht (z.B. Host "localhost"), diesen als Zertifikatsname eintragen.</div>
+      </div>
+      <div class="divider"></div>
+      <div class="btn-group"><button class="btn btn-secondary" onclick="testMqtt()">Verbindung testen</button></div>
+      <div class="hint">Der Test nutzt die <strong>gespeicherten</strong> Einstellungen - vorher speichern.</div>
+      <div id="mqtt-test-result"></div>
+    </div>
     <div class="btn-group">
       <button class="btn btn-primary" onclick="saveConfig()">Speichern</button>
     </div>
@@ -446,8 +470,8 @@ function redactForLog(data) {
 async function api(action, opts) {
   opts = opts || {};
   const url = API + '?action=' + encodeURIComponent(action);
-  const init = { method: opts.method || 'GET' };
-  if (opts.body) { init.body = JSON.stringify(opts.body); init.headers = {'Content-Type':'application/json'}; }
+  const init = { method: opts.method || 'GET', headers: {'X-Froniusmqtt': '1'} };
+  if (opts.body) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   clientLog('-> ' + (init.method) + ' action=' + action);
   let res, text;
   try {
@@ -484,7 +508,9 @@ document.querySelectorAll('.nav-item').forEach(item => {
   });
 });
 
-function toggleSwitch(id) { setToggled(id, !isToggled(id)); applyLocalBrokerVisibility(); }
+function toggleSwitch(id) { setToggled(id, !isToggled(id)); applyLocalBrokerVisibility(); applyTlsVisibility(); }
+function applyTlsVisibility() { const el = document.getElementById('tls-fields'); if (el) el.style.display = isToggled('mqtt_tls') ? '' : 'none'; }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function isToggled(id) { const el = document.getElementById(id); return el && el.dataset.checked === 'true'; }
 function setToggled(id, val) { const el = document.getElementById(id); if (el) el.dataset.checked = val ? 'true' : 'false'; }
 
@@ -622,6 +648,9 @@ function currentConfigForm() {
       topic_prefix: document.getElementById('topic_prefix').value || 'fronius/',
       client_id: document.getElementById('client_id').value || 'froniusmqtt',
       enabled_categories: Array.from(SELECTED_CATEGORIES),
+      tls: isToggled('mqtt_tls'),
+      tls_port: parseInt(document.getElementById('mqtt_tls_port').value || '8883', 10),
+      tls_servername: document.getElementById('mqtt_tls_servername').value.trim(),
     },
   };
 }
@@ -648,7 +677,13 @@ function fillConfigForm(c) {
   const m = c.mqtt || {};
   setToggled('use_local_broker', m.use_local_broker !== false);
   document.getElementById('mqtt_host').value = m.host || '';
-  document.getElementById('mqtt_port').value = m.port || 1883;
+  // Bei TLS steht in "port" der TLS-Port - das Klartext-Feld dann auf den Standard.
+  document.getElementById('mqtt_port').value = m.tls ? 1883 : (m.port || 1883);
+  setToggled('mqtt_tls', !!m.tls);
+  document.getElementById('mqtt_tls_port').value = m.tls_port || 8883;
+  document.getElementById('mqtt_tls_servername').value = m.tls_servername || '';
+  applyTlsVisibility();
+  LOCAL_BROKER_HOST = (c.local_broker_info || '').replace(/:\d+$/, '');
   document.getElementById('mqtt_username').value = m.username || '';
   document.getElementById('mqtt_password').value = '';
   document.getElementById('mqtt_password').placeholder = m.password_set ? 'gespeichert - leer lassen zum Beibehalten' : '';
@@ -880,10 +915,72 @@ async function step(name, fn) {
   }
 }
 
+// ── MQTT über TLS (wie MiraiBase/abfallio) ──────────────────────────────────
+let LOCAL_BROKER_HOST = '';
+async function loadCaInfo() {
+  const r = await api('mqtt_ca_info');
+  const el = document.getElementById('ca-info');
+  document.getElementById('btn-ca-remove').style.display = r && r.info ? '' : 'none';
+  if (!r || !r.info) { el.textContent = 'Kein Zertifikat hochgeladen (es gelten die öffentlichen Zertifizierungsstellen).'; return; }
+  const i = r.info;
+  el.innerHTML = '<strong>' + esc(i.subject) + '</strong>' + (i.is_ca ? ' (Zertifizierungsstelle)' : (i.self_signed ? ' (selbst ausgestellt)' : ', ausgestellt von ' + esc(i.issuer))) +
+    '<br>gültig für: <span class="mono">' + esc((i.names || []).join(', ') || '-') + '</span><br>gültig bis: ' + esc(i.valid_to) + (i.expired ? ' <span class="badge">abgelaufen</span>' : '');
+}
+async function uploadCa(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (!f) return;
+  if (f.size > 65536) { toast('Datei zu groß - das ist kein Zertifikat', false); return; }
+  const fd = new FormData();
+  fd.append('ca', f);
+  fd.append('host', isToggled('use_local_broker') ? LOCAL_BROKER_HOST : document.getElementById('mqtt_host').value.trim());
+  clientLog('-> POST action=mqtt_ca_upload (' + f.name + ')');
+  let r;
+  try { r = await (await fetch(API + '?action=mqtt_ca_upload', { method: 'POST', headers: {'X-Froniusmqtt': '1'}, body: fd })).json(); }
+  catch (e) { r = { success: false, code: 'upload_failed' }; }
+  if (!r.success) { toast({ too_large: 'Datei zu groß', not_a_certificate: 'Die Datei enthält kein Zertifikat (.crt/.pem erwartet)' }[r.code] || 'Hochladen fehlgeschlagen', false); return; }
+  if (r.suggested_servername && !document.getElementById('mqtt_tls_servername').value) {
+    document.getElementById('mqtt_tls_servername').value = r.suggested_servername;
+    toast('Zertifikat gespeichert. Es ist auf „' + r.suggested_servername + '“ ausgestellt - als Zertifikatsname eingetragen, bitte speichern.', true);
+  } else toast('Zertifikat gespeichert - jetzt speichern und Verbindung testen', true);
+  loadCaInfo();
+}
+async function removeCa() {
+  if (!confirm('Hochgeladenes Zertifikat entfernen?')) return;
+  const r = await api('mqtt_ca_remove', { method: 'POST', body: {} });
+  toast(r.success ? 'Zertifikat entfernt - bitte speichern' : 'Fehler', !!r.success);
+  loadCaInfo();
+}
+const MQTT_TEST_TEXT = {
+  tls_untrusted: 'Das Zertifikat des Brokers ist nicht vertrauenswürdig. Das passende Broker- bzw. CA-Zertifikat hochladen.',
+  tls_name: 'Das Zertifikat des Brokers ist auf einen anderen Namen ausgestellt als den eingetragenen Host - den Namen bzw. die IP aus dem Zertifikat als Zertifikatsname eintragen.',
+  tls_expired: 'Das Zertifikat des Brokers ist abgelaufen oder noch nicht gültig (auch die Uhrzeit des LoxBerry prüfen).',
+  tls_on_plain_port: 'Unter diesem Port antwortet der Broker unverschlüsselt. TLS-Port prüfen (meist 8883).',
+  plain_on_tls_port: 'Der Broker hat die Verbindung sofort beendet - vermutlich ist das ein TLS-Port. TLS einschalten.',
+  auth: 'Der Broker hat Benutzername oder Passwort abgelehnt.',
+  refused: 'Unter dieser Adresse und diesem Port nimmt niemand Verbindungen an.',
+  unreachable: 'Der Broker-Host ist nicht erreichbar (Name oder Adresse prüfen).',
+  timeout: 'Keine Antwort vom Broker (Firewall, falscher Port?).',
+  ca_file: 'Das hochgeladene Zertifikat ist nicht lesbar - bitte neu hochladen.',
+  other: 'Verbindung fehlgeschlagen.',
+};
+async function testMqtt() {
+  const el = document.getElementById('mqtt-test-result');
+  el.innerHTML = '<div class="hint">Teste Verbindung ...</div>';
+  const r = await api('mqtt_test');
+  if (r.ok) { el.innerHTML = '<div class="status-bar"><span class="status-dot ok"></span><span>Verbindung OK: ' + esc(r.broker) + (r.tls ? ' (verschlüsselt)' : ' (unverschlüsselt)') + '</span></div>'; return; }
+  let html = '<div class="status-bar"><span class="status-dot err"></span><span>' + esc(MQTT_TEST_TEXT[r.kind] || MQTT_TEST_TEXT.other) + '</span></div>';
+  if (r.suggested_servername) html += '<div class="hint">Das Zertifikat ist auf <strong>' + esc(r.suggested_servername) + '</strong> ausgestellt. <button class="btn btn-secondary" onclick="applyServername(\'' + esc(r.suggested_servername) + '\')">als Zertifikatsname übernehmen</button></div>';
+  html += '<div class="hint mono" style="font-size:11px">' + esc(r.broker || '') + ' - ' + esc(r.message || r.error || '') + '</div>';
+  el.innerHTML = html;
+}
+function applyServername(n) { document.getElementById('mqtt_tls_servername').value = n; toast('Übernommen - bitte speichern und erneut testen', true); }
+
 (async function init() {
   document.getElementById('ui-build').textContent = UI_BUILD;
   renderCategoryList();
   await step('config', loadConfig);
+  await step('mqtt-ca', loadCaInfo);
   await step('fronius-test', () => testFronius(true));
   await step('status', pollStatus);
   setInterval(pollStatus, 5000);

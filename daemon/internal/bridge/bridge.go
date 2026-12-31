@@ -16,6 +16,7 @@ import (
 
 	"froniusmqtt/internal/config"
 	"froniusmqtt/internal/fronius"
+	"froniusmqtt/internal/mqtttls"
 )
 
 type Bridge struct {
@@ -84,7 +85,17 @@ func (b *Bridge) Connect() error {
 	statusTopic := b.prefix + "bridge/status"
 
 	opts := mqtt.NewClientOptions()
-	opts.AddBroker(fmt.Sprintf("tcp://%s:%d", b.cfg.MQTT.Host, b.cfg.MQTT.Port))
+	m := b.cfg.MQTT
+	opts.AddBroker(m.Broker())
+	if m.TLS {
+		tc, err := mqtttls.Config(m.CAFile, m.Servername)
+		if err != nil {
+			return fmt.Errorf("MQTT-TLS aktiviert, aber %v - bitte Zertifikat in der Web-UI (Seite MQTT) neu hochladen", err)
+		}
+		opts.SetTLSConfig(tc)
+	} else {
+		log.Print("mqtt: Verbindung unverschluesselt - TLS wird empfohlen (Web-UI, Seite MQTT)")
+	}
 	opts.SetClientID(b.cfg.MQTT.ClientID)
 	if b.cfg.MQTT.Username != "" {
 		opts.SetUsername(b.cfg.MQTT.Username)
@@ -95,7 +106,7 @@ func (b *Bridge) Connect() error {
 	opts.SetConnectRetry(true)
 	opts.SetConnectRetryInterval(5 * time.Second)
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
-		log.Printf("mqtt: verbunden (%s:%d)", b.cfg.MQTT.Host, b.cfg.MQTT.Port)
+		log.Printf("mqtt: verbunden (%s)", b.cfg.MQTT.Broker())
 		c.Publish(statusTopic, 1, true, "online")
 		b.resync.Store(true)
 		if b.holdEnabled {

@@ -133,6 +133,23 @@ func main() {
 		runBatteryTest()
 		return
 	}
+	// MQTT-TLS (Web-UI, Seite MQTT) - siehe mqtttest.go
+	if len(os.Args) >= 4 && os.Args[1] == "ca-import" {
+		host := ""
+		if len(os.Args) >= 5 {
+			host = os.Args[4]
+		}
+		runCAImport(os.Args[2], os.Args[3], host)
+		return
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "ca-info" {
+		runCAInfo(os.Args[2])
+		return
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "mqtt-test" {
+		runMQTTTest(os.Args[2])
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "battery-config" {
 		runBatteryConfig()
 		return

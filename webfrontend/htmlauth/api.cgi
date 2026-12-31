@@ -79,6 +79,8 @@ my $SERVICE        = 'froniusmqtt.service';
 # $lbpbindir kommt dynamisch aus LoxBerry::System - NICHT hart "froniusmqtt"
 # verdrahtet (Name/Folder-Kollisions-Schutz, siehe postroot.sh).
 my $FRONIUSMQTT_BIN = "$lbpbindir/froniusmqtt";
+# MQTT-TLS: hochgeladenes Broker-/CA-Zertifikat (preupgrade.sh sichert es mit)
+my $CAFILE = "$lbpconfigdir/mqtt-ca.pem";
 
 print $cgi->header(-type => 'application/json', -charset => 'utf-8', 'Cache-Control' => 'no-store');
 
@@ -156,6 +158,7 @@ my %CONFIG_DEFAULTS = (
         host => '', port => 1883, username => '', password => '',
         topic_prefix => 'fronius/', client_id => 'froniusmqtt',
         enabled_categories => [ 'inverter', 'storage', 'meter', 'site' ],
+        tls => JSON::PP::false, tls_port => 8883, tls_ca_file => '', tls_servername => '',
     },
 );
 
@@ -207,6 +210,22 @@ sub save_config {
     } else {
         $c{mqtt}{password} = $existing->{mqtt}{password} // '';
     }
+
+    # MQTT ueber TLS (gleiches Konzept wie MiraiBase/abfallio). Bei TLS ist
+    # "port" der TLS-Port - auch beim lokalen Broker, dessen general.json
+    # nur den Klartext-Port kennt.
+    $c{mqtt}{tls} = $c{mqtt}{tls} ? JSON::PP::true : JSON::PP::false;
+    my $tp = int($c{mqtt}{tls_port} // 8883);
+    $tp = 8883 if $tp < 1 || $tp > 65535;
+    $c{mqtt}{tls_port} = $tp;
+    $c{mqtt}{port} = $tp if $c{mqtt}{tls};
+    my $sn = $c{mqtt}{tls_servername} // '';
+    $sn =~ s/^\s+|\s+$//g;
+    err('Ungueltiger Zertifikatsname (nur Buchstaben, Ziffern, Punkt und Bindestrich)')
+        unless $sn eq '' || (length($sn) <= 253 && $sn =~ /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/);
+    $c{mqtt}{tls_servername} = $sn;
+    $c{mqtt}{tls_ca_file} = (-s $CAFILE) ? $CAFILE : '';
+    delete $c{mqtt}{password_set};
 
     $c{fronius}{poll_interval_seconds} = ($c{fronius}{poll_interval_seconds} // 5) + 0;
     $c{fronius}{http_timeout_seconds}  = ($c{fronius}{http_timeout_seconds} // 5) + 0;
@@ -307,6 +326,32 @@ sub battery_cmd {
 my $action = $cgi->url_param('action') // '';
 my $method = $ENV{REQUEST_METHOD} // 'GET';
 
+# CSRF-Schutz: schreibende Aufrufe nur mit eigenem Header. Den setzt nur die
+# eigene Web-UI (fetch); ein Formular auf einer fremden Seite kann ihn nicht
+# mitschicken, ein fremdes fetch() scheitert am CORS-Preflight.
+if ($method ne 'GET' && $method ne 'HEAD' && ($ENV{HTTP_X_FRONIUSMQTT} // '') ne '1') {
+    print JSON::PP->new->utf8->encode({ error => 'forbidden' });
+    exit 0;
+}
+
+# Gibt die JSON-Ausgabe eines froniusmqtt-Unterbefehls zurueck (undef bei
+# kaputter Ausgabe).
+sub run_json {
+    my (@cmd) = @_;
+    my (undef, $o) = run_capture(@cmd);
+    my $r = eval { JSON::PP->new->utf8->decode($o // '') };
+    return ref($r) eq 'HASH' ? $r : undef;
+}
+
+sub set_ca_file {
+    my ($path) = @_;
+    my $c = load_config();
+    $c->{mqtt}{tls_ca_file} = $path;
+    open(my $fh, '>', $cfgfile) or err("Konnte config.json nicht schreiben: $!");
+    print $fh JSON::PP->new->utf8->pretty->canonical->encode($c);
+    close $fh;
+}
+
 applog("Request: action=$action method=$method");
 
 # Rekursiv Passwörter/Tokens durch "***" ersetzen, BEVOR irgendetwas geloggt
@@ -376,6 +421,46 @@ elsif ($action eq 'battery_test' || $action eq 'battery_config') {
     my $password = length($body->{password} // '') ? $body->{password} : decrypt_secret($cfg->{fronius}{battery_control}{password});
     my $config_path = $body->{config_path} // $cfg->{fronius}{battery_control}{config_path};
     out(battery_cmd($action eq 'battery_test' ? 'battery-test' : 'battery-config', $host, $user, $password, $config_path));
+}
+# -- MQTT ueber TLS (wie MiraiBase/abfallio) --------------------------------
+elsif ($action eq 'mqtt_ca_upload') {
+    err('Nur per POST') unless $method eq 'POST';
+    my $up = $cgi->upload('ca');
+    out({ success => JSON::PP::false, code => 'upload_failed' }) unless $up;
+    my $data = '';
+    binmode $up;
+    read($up, $data, 65537);
+    out({ success => JSON::PP::false, code => 'too_large' }) if length($data) > 65536;
+    # Zwischendatei im eigenen Config-Ordner statt /tmp (fester Ort, nur
+    # fuer den Nutzer loxberry beschreibbar).
+    my $tmp = "$lbpconfigdir/.mqtt-ca-upload.$$";
+    open(my $fh, '>:raw', $tmp) or out({ success => JSON::PP::false, code => 'upload_failed' });
+    print $fh $data;
+    close $fh;
+    my $host = $cgi->param('host') // '';
+    $host = '' unless $host =~ /^[A-Za-z0-9.:\[\]-]{1,253}$/;
+    my $res = run_json($FRONIUSMQTT_BIN, 'ca-import', $tmp, $CAFILE, $host);
+    unlink $tmp;
+    out({ success => JSON::PP::false, code => 'upload_failed' }) unless $res;
+    if ($res->{success}) {
+        set_ca_file($CAFILE);
+        applog("MQTT-TLS: Zertifikat gespeichert ($res->{info}{subject})");
+    }
+    out($res);
+}
+elsif ($action eq 'mqtt_ca_info') {
+    out({ path => '', info => undef }) unless -s $CAFILE;
+    out(run_json($FRONIUSMQTT_BIN, 'ca-info', $CAFILE) || { path => $CAFILE, info => undef });
+}
+elsif ($action eq 'mqtt_ca_remove') {
+    err('Nur per POST') unless $method eq 'POST';
+    unlink $CAFILE if -f $CAFILE;
+    set_ca_file('');
+    applog('MQTT-TLS: Zertifikat entfernt');
+    out({ success => JSON::PP::true });
+}
+elsif ($action eq 'mqtt_test') {
+    out(run_json($FRONIUSMQTT_BIN, 'mqtt-test', $cfgfile) || { ok => JSON::PP::false, kind => 'other', message => 'Keine Antwort vom Verbindungstest' });
 }
 elsif ($action eq 'service_status') {
     my $s = svc_status($SERVICE);

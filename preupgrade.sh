@@ -15,8 +15,12 @@ PFOLDER="${3:-froniusmqtt}"
 CFGDIR="$LBHOMEDIR/config/plugins/$PFOLDER"
 BACKUP_DIR="/tmp/froniusmqtt-preupgrade-backup"
 
-mkdir -p "$BACKUP_DIR"
-[ -f "$CFGDIR/config.json" ] && cp -a "$CFGDIR/config.json" "$BACKUP_DIR/config.json"
-[ -f "$CFGDIR/secret.key" ] && cp -a "$CFGDIR/secret.key" "$BACKUP_DIR/secret.key"
+# Verzeichnis nur fuer loxberry lesbar (enthaelt Config UND Schluessel);
+# ein vorher von jemand anderem angelegtes Verzeichnis wird verworfen.
+rm -rf "$BACKUP_DIR"
+install -d -m 700 "$BACKUP_DIR" || exit 0
+for f in config.json secret.key mqtt-ca.pem; do
+  [ -f "$CFGDIR/$f" ] && cp -a "$CFGDIR/$f" "$BACKUP_DIR/$f"
+done
 
 exit 0

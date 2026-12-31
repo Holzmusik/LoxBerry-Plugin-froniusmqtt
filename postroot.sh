@@ -106,11 +106,15 @@ fi
 # existiert kein Backup (preupgrade.sh laeuft dann gar nicht erst) - dann
 # greift wie bisher die Default-Config unten.
 BACKUP_DIR="/tmp/froniusmqtt-preupgrade-backup"
-if [ -f "$BACKUP_DIR/config.json" ]; then
-  cp -a "$BACKUP_DIR/config.json" "$CFGDIR/config.json"
-fi
-if [ -f "$BACKUP_DIR/secret.key" ]; then
-  cp -a "$BACKUP_DIR/secret.key" "$CFGDIR/secret.key"
+# Nur aus einem echten, von loxberry angelegten Verzeichnis (kein Symlink)
+# und nur regulaere Dateien (keine Symlinks) zurueckkopieren - postroot.sh
+# laeuft als root.
+if [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] && [ "$(stat -c %U "$BACKUP_DIR")" = "loxberry" ]; then
+  for f in config.json secret.key mqtt-ca.pem; do
+    if [ -f "$BACKUP_DIR/$f" ] && [ ! -L "$BACKUP_DIR/$f" ]; then
+      cp --no-dereference --preserve=mode,timestamps "$BACKUP_DIR/$f" "$CFGDIR/$f"
+    fi
+  done
 fi
 rm -rf "$BACKUP_DIR"
 

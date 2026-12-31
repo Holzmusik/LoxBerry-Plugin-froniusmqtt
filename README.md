@@ -124,7 +124,8 @@ vom Go-Daemon direkt gelesen:
     "use_local_broker": true,
     "host": "", "port": 1883, "username": "", "password": "",
     "topic_prefix": "fronius/", "client_id": "froniusmqtt",
-    "enabled_categories": ["inverter", "storage", "meter", "site"]
+    "enabled_categories": ["inverter", "storage", "meter", "site"],
+    "tls": false, "tls_port": 8883, "tls_ca_file": "", "tls_servername": ""
   }
 }
 ```
@@ -135,6 +136,30 @@ Speichern frisch aus LoxBerrys eigenem `general.json` auf. Passwörter
 vor (AES-256-GCM, Go-Standardbibliothek, Schlüssel lazy neben `config.json`
 als `secret.key`, Modus 600) - gleiches Schema wie beim Schwester-Plugin
 EaseeMQTT.
+
+### MQTT über TLS
+
+Web-UI, Seite "MQTT", Karte "Verschlüsselung (TLS)" - gleiches Konzept wie
+MiraiBase und abfallio, ohne Terminal:
+
+- Schalter "MQTT über TLS", TLS-Port (Standard 8883). Gilt auch für den
+  lokalen LoxBerry-Broker; dessen Host und Zugangsdaten kommen weiter aus
+  `general.json`, der Port ist dann der TLS-Port.
+- Broker- bzw. CA-Zertifikat hochladen (.pem/.crt/.der). Es wird geprüft und
+  als `mqtt-ca.pem` im Config-Ordner abgelegt; beim Plugin-Update wird es
+  zusammen mit `config.json` und `secret.key` gesichert. Ohne Upload gelten
+  die öffentlichen Zertifizierungsstellen.
+- Zertifikate werden immer geprüft (kein Abschalten der Prüfung), mindestens
+  TLS 1.2. Ist das Zertifikat auf einen anderen Namen bzw. eine andere IP
+  ausgestellt als den eingetragenen Host (z.B. Host `localhost`), diesen als
+  "Zertifikatsname" eintragen.
+- "Verbindung testen" verbindet sich einmal mit den gespeicherten
+  Einstellungen und meldet Fehler als verständlichen Satz (nicht
+  vertrauenswürdig, falscher Name, abgelaufen, falscher Port, Passwort ...).
+  Auf der Kommandozeile: `froniusmqtt mqtt-test <config.json>`.
+
+Schreibende Aufrufe von `api.cgi` verlangen den Header `X-Froniusmqtt: 1`
+(Schutz gegen Cross-Site-Requests von fremden Webseiten).
 
 ## ⚠ Batterie-Control (experimentell, standardmäßig deaktiviert)
 

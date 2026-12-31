@@ -24,6 +24,10 @@
     "username": "",
     "password": "",
     "topic_prefix": "fronius/",
-    "client_id": "froniusmqtt"
+    "client_id": "froniusmqtt",
+    "tls": false,
+    "tls_port": 8883,
+    "tls_ca_file": "",
+    "tls_servername": ""
   }
 }
